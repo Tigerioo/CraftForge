@@ -5,7 +5,7 @@ local ADDON_NAME, ns = ...
 
 local CraftForge = {}
 ns.AddonName = ADDON_NAME
-ns.Version = "3.2.0"
+ns.Version = "0.1.0"
 ns.CraftForge = CraftForge
 _G.CraftForge = CraftForge
 

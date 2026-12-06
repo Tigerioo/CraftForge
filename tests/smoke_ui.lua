@@ -303,4 +303,4 @@ if #errors > 0 then
 	for _, e in ipairs(errors) do io.stderr:write("CAPTURED ERROR: " .. e .. "\n") end
 	os.exit(1)
 end
-print(string.format("CraftForge V3.2.0 Smoke Test: PASSED (%d files, Obsidian Forge UI, Smart Road Nav + Auto-Reroute, 1-Button AH Buy, Opt-In Nav Guard, Tracking Reminder, 12 profs, 0 errors)", #tocFiles))
+print(string.format("CraftForge v0.1.0 Smoke Test: PASSED (%d files, Obsidian Forge UI, Smart Road Nav + Auto-Reroute, 1-Button AH Buy, Opt-In Nav Guard, Tracking Reminder, 12 profs, 0 errors)", #tocFiles))

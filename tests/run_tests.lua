@@ -980,5 +980,5 @@ _G.Polestar_NavEngine = nil
 _G.GetTime = origGetTime313
 ns.FocusCompiler.StopNav(true)
 
-print(string.format("CraftForge V3.2.0 Unit Tests: %d passed, %d failed", passed, failed))
+print(string.format("CraftForge v0.1.0 Unit Tests: %d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
