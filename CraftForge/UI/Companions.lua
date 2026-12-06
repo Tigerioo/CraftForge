@@ -42,13 +42,32 @@ local function createAHPanel()
 	closeBtn:SetPoint("TOPRIGHT", ahPanel, "TOPRIGHT", -6, -6)
 	closeBtn:SetScript("OnClick", function() ahPanel:Hide() end)
 
-	-- Sequential 1-Click Pipeline Hero Button ("搜索下一缺口")
-	local nextBtn = T.CreatePrimaryButton(ahPanel, 292, 30, "搜索下一缺口材料")
+	-- Sequential 1-Button Brainless Buy Hero Button (Search+Fill -> [1/2] Quote -> [2/2] Confirm Buy -> Auto-Next!)
+	local nextBtn = T.CreatePrimaryButton(ahPanel, 292, 32, "搜索下一缺口材料")
 	nextBtn:SetPoint("TOPLEFT", ahPanel, "TOPLEFT", 12, -34)
 	nextBtn:SetScript("OnClick", function()
 		local rep = ns.FocusCompiler.GetShoppingReport()
-		if rep and rep.missingAH then
-			ns.AuctionHelper.SearchNextMissing(rep.missingAH)
+		local AH = ns.AuctionHelper
+		if not (rep and rep.missingAH and AH) then return end
+		local nxt, _, remCnt, skippedCnt = AH.GetNextMissingItem(rep.missingAH)
+		if nxt then
+			local eff = AH.GetEffectiveMissing(nxt)
+			local stKey = AH.GetItemBuyState(nxt.itemID, eff)
+			if stKey == "empty" then
+				AH.SkipItem(nxt.itemID)
+				local after = AH.GetNextMissingItem(rep.missingAH)
+				if after then
+					AH.SearchItem(after.itemID, AH.GetEffectiveMissing(after))
+				end
+			else
+				AH.ActOnItem(nxt.itemID, eff)
+			end
+		elseif skippedCnt and skippedCnt > 0 then
+			AH.ClearSkips()
+			local first = AH.GetNextMissingItem(rep.missingAH)
+			if first then AH.SearchItem(first.itemID, AH.GetEffectiveMissing(first)) end
+		elseif AH.HasSessionBought() then
+			ns.Print("本阶段材料已全部下单！请前往邮箱取信，入包后打开专业界面点「一键制造」即可冲级。")
 		end
 	end)
 	ahPanel._nextBtn = nextBtn
@@ -114,8 +133,18 @@ local function createAHPanel()
 
 	local totalTxt = T.CreateFontString(ahPanel, 11, T.Colors.gold, "LEFT")
 	totalTxt:SetPoint("BOTTOMLEFT", ahPanel, "BOTTOMLEFT", 12, 40)
-	totalTxt:SetPoint("BOTTOMRIGHT", ahPanel, "BOTTOMRIGHT", -12, 40)
+	totalTxt:SetPoint("BOTTOMRIGHT", ahPanel, "BOTTOMRIGHT", -68, 40)
 	ahPanel._totalTxt = totalTxt
+
+	local resetBuyBtn = T.CreateGhostButton(ahPanel, 54, 18, "清已买", T.Colors.textSub, true)
+	resetBuyBtn:SetPoint("BOTTOMRIGHT", ahPanel, "BOTTOMRIGHT", -12, 37)
+	resetBuyBtn:SetScript("OnClick", function()
+		ns.AuctionHelper.ClearSessionBought()
+		ns.Print("已重置本次拍卖行下单记录。")
+		Companions.RefreshAH()
+	end)
+	resetBuyBtn:Hide()
+	ahPanel._resetBuyBtn = resetBuyBtn
 
 	local exportBtn = T.CreateGhostButton(ahPanel, 292, 26, "导出至 Auctionator 购物清单", T.Colors.text, true)
 	exportBtn:SetPoint("BOTTOMLEFT", ahPanel, "BOTTOMLEFT", 12, 9)
@@ -172,16 +201,66 @@ function Companions.RefreshAH()
 		end
 	end
 
-	local nextItem, _, remCnt = ns.AuctionHelper.GetNextMissingItem(rep.missingAH)
+	local AH = ns.AuctionHelper
+	local nextItem, _, remCnt, skippedCnt = AH.GetNextMissingItem(rep.missingAH)
 	if nextItem then
-		ahPanel._nextBtn:SetLabel(busy and "正在查询拍卖行..." or string.format("搜索下一缺口：%s x%d（剩 %d 项）", nextItem.name, nextItem.missing, remCnt))
-		ahPanel._nextBtn:SetDisabled(busy)
+		local eff = AH.GetEffectiveMissing(nextItem)
+		local stKey, stData = AH.GetItemBuyState(nextItem.itemID, eff)
+		if stKey == "confirm" and stData then
+			ahPanel._nextBtn:SetTone("green")
+			ahPanel._nextBtn:SetLabel(string.format("[2/2] 确认买入：%s x%d（%s）",
+				nextItem.name, stData.qty, ns.Compat.FormatMoney(stData.totalPrice)))
+			ahPanel._nextBtn:SetDisabled(false)
+		elseif stKey == "buying" then
+			ahPanel._nextBtn:SetTone("green")
+			ahPanel._nextBtn:SetLabel("正在成交：" .. nextItem.name .. "...")
+			ahPanel._nextBtn:SetDisabled(true)
+		elseif stKey == "quoting" then
+			ahPanel._nextBtn:SetTone("jade")
+			ahPanel._nextBtn:SetLabel("正在向服务器锁价：" .. nextItem.name .. "...")
+			ahPanel._nextBtn:SetDisabled(true)
+		elseif stKey == "searching" then
+			ahPanel._nextBtn:SetTone("amber")
+			ahPanel._nextBtn:SetLabel(string.format("正在查价填数：%s x%d...", nextItem.name, eff))
+			ahPanel._nextBtn:SetDisabled(true)
+		elseif stKey == "ready_buy" and stData then
+			if stData.isCommodity then
+				local buyQty = stData.buyQty or eff
+				local stockNote = (buyQty < eff) and (" 余" .. tostring(buyQty)) or ""
+				ahPanel._nextBtn:SetTone("amber")
+				ahPanel._nextBtn:SetLabel(string.format("[1/2] 锁价买入：%s x%d（%s%s）",
+					nextItem.name, buyQty, ns.Compat.FormatMoney(stData.totalCopper or 0), stockNote))
+			else
+				ahPanel._nextBtn:SetTone("green")
+				ahPanel._nextBtn:SetLabel(string.format("一键拍下：%s（%s）",
+					nextItem.name, ns.Compat.FormatMoney(stData.buyoutAmount or 0)))
+			end
+			ahPanel._nextBtn:SetDisabled(false)
+		elseif stKey == "empty" then
+			ahPanel._nextBtn:SetTone("amber")
+			ahPanel._nextBtn:SetLabel(string.format("%s 暂无货 · 跳过搜下一项", nextItem.name))
+			ahPanel._nextBtn:SetDisabled(false)
+		else
+			ahPanel._nextBtn:SetTone("amber")
+			ahPanel._nextBtn:SetLabel(busy and "正在查询拍卖行..." or string.format("搜索下一缺口：%s x%d（剩 %d 项）", nextItem.name, eff, remCnt))
+			ahPanel._nextBtn:SetDisabled(busy)
+		end
+	elseif skippedCnt and skippedCnt > 0 then
+		ahPanel._nextBtn:SetTone("amber")
+		ahPanel._nextBtn:SetLabel(string.format("剩余 %d 项暂无货 · 点此全部重查", skippedCnt))
+		ahPanel._nextBtn:SetDisabled(false)
+	elseif AH.HasSessionBought() then
+		ahPanel._nextBtn:SetTone("green")
+		ahPanel._nextBtn:SetLabel("已全部下单 · 去邮箱取信开造")
+		ahPanel._nextBtn:SetDisabled(false)
 	else
+		ahPanel._nextBtn:SetTone("green")
 		ahPanel._nextBtn:SetLabel("当前清单已全部买齐")
 		ahPanel._nextBtn:SetDisabled(true)
 	end
 
 	local y = 0
+	local remEstCopper = 0
 	for i, item in ipairs(rep.ah) do
 		local row = ahRows[i]
 		if not row then
@@ -210,11 +289,14 @@ function Companions.RefreshAH()
 			info:SetWordWrap(false)
 			row._info = info
 
-			local btn = T.CreateGhostButton(row, 68, 22, "搜索填数", T.Colors.gold, true)
+			local btn = T.CreateGhostButton(row, 68, 22, "查价买", T.Colors.gold, true)
 			btn:SetPoint("RIGHT", row, "RIGHT", -4, 0)
 			btn:SetScript("OnClick", function(self)
-				if self._item and self._item.missing > 0 then
-					ns.AuctionHelper.SearchItem(self._item.itemID, self._item.missing)
+				if self._item then
+					local effQty = ns.AuctionHelper.GetEffectiveMissing(self._item)
+					if effQty > 0 then
+						ns.AuctionHelper.ActOnItem(self._item.itemID, effQty)
+					end
 				end
 			end)
 			row._btn = btn
@@ -228,20 +310,45 @@ function Companions.RefreshAH()
 
 		row:ClearAllPoints()
 		row:SetPoint("TOPLEFT", ahPanel._child, "TOPLEFT", 0, -y)
+		local eff, inMail = AH.GetEffectiveMissing(item)
+		local rowState, rowData = AH.GetItemBuyState(item.itemID, max(1, eff))
 		local isNext = (nextItem and nextItem.itemID == item.itemID)
 		row._bg:SetVertexColor(isNext and 0.25 or 0.11, isNext and 0.16 or 0.095, isNext and 0.09 or 0.082, isNext and 0.72 or 0.52)
 		row._ic:SetTexture(item.icon or 134400)
 		row._nm:SetText(item.name or "?")
 		row._btn._item = item
 
-		if item.missing <= 0 then
-			row._info:SetText(string.format("|cff58C98F已买齐 %d/%d|r", item.haveTotal, item.needed))
+		if eff <= 0 then
+			if inMail > 0 then
+				row._info:SetText(string.format("|cff58C98F已下单 x%d（邮箱待取）|r", inMail))
+			else
+				row._info:SetText(string.format("|cff58C98F已买齐 %d/%d|r", item.haveTotal, item.needed))
+			end
 			row._btn:Hide()
 			row._okG:Show()
 		else
+			if item.unitPrice and item.unitPrice > 0 then
+				remEstCopper = remEstCopper + item.unitPrice * eff
+			end
 			local priceStr = item.unitPrice and (" · " .. ns.Compat.FormatMoney(item.unitPrice)) or ""
-			row._info:SetText(string.format("|cffF2B653缺 %d|r（%d/%d）%s", item.missing, item.haveTotal, item.needed, priceStr))
-			row._btn:SetLabel(busy and "等待" or "搜索填数")
+			local mailTag = (inMail > 0) and string.format(" 邮箱%d", inMail) or ""
+			row._info:SetText(string.format("|cffF2B653缺 %d|r（%d/%d%s）%s", eff, item.haveTotal, item.needed, mailTag, priceStr))
+			if rowState == "confirm" then
+				row._btn:SetLabel("确认买")
+				row._btn:SetActive(true)
+			elseif rowState == "ready_buy" then
+				row._btn:SetLabel((rowData and rowData.isCommodity) and "锁价买" or "一键拍")
+				row._btn:SetActive(true)
+			elseif rowState == "searching" or rowState == "quoting" or rowState == "buying" then
+				row._btn:SetLabel("处理中")
+				row._btn:SetActive(true)
+			elseif rowState == "empty" then
+				row._btn:SetLabel("暂无货")
+				row._btn:SetActive(false)
+			else
+				row._btn:SetLabel("查价买")
+				row._btn:SetActive(false)
+			end
 			row._btn:Show()
 			row._okG:Hide()
 		end
@@ -251,13 +358,16 @@ function Companions.RefreshAH()
 	for i = #rep.ah + 1, #ahRows do ahRows[i]:Hide() end
 	ahPanel._scroll:SetContentHeight(y)
 
-	local costStr = (rep.missingEstCopper and rep.missingEstCopper > 0)
-		and ns.Compat.FormatMoney(rep.missingEstCopper)
-		or "|cff7D7066点上方扫描物价估算|r"
+	if ahPanel._resetBuyBtn then
+		ahPanel._resetBuyBtn:SetShown(AH.HasSessionBought())
+	end
+	local costStr = (remEstCopper > 0)
+		and ns.Compat.FormatMoney(remEstCopper)
+		or (remCnt == 0 and "|cff58C98F0|r" or "|cff7D7066点上方扫描物价估算|r")
 	local wallet = ns.Compat.GetMoney()
-	local budgetWarn = (wallet > 0 and rep.missingEstCopper and rep.missingEstCopper > wallet)
+	local budgetWarn = (wallet > 0 and remEstCopper > 0 and remEstCopper > wallet)
 		and (" |cffE8635D(余额 " .. ns.Compat.FormatMoney(wallet) .. " 不足)|r") or ""
-	ahPanel._totalTxt:SetText(string.format("缺 %d 种 · 估价：%s%s", remCnt, costStr, budgetWarn))
+	ahPanel._totalTxt:SetText(string.format("余 %d 种 · 估价：%s%s", remCnt, costStr, budgetWarn))
 	ahPanel:Show()
 end
 
@@ -469,14 +579,18 @@ local function createCraftBar()
 	craftBar._sub:SetPoint("TOPLEFT", craftBar._title, "BOTTOMLEFT", 0, -4)
 	craftBar._sub:SetWordWrap(false)
 
-	craftBar._btn = T.CreatePrimaryButton(craftBar, 106, 28, "定位并填数")
+	craftBar._btn = T.CreatePrimaryButton(craftBar, 114, 28, "一键制造")
 	craftBar._btn:SetPoint("RIGHT", craftBar, "RIGHT", -10, 0)
 	craftBar._btn:SetScript("OnClick", function()
 		local st = ns.FocusCompiler.GetState()
 		local f = st and st.focus
 		if f and f.spellID then
 			local targetN = min(f.crafts or 1, max(1, f.craftableNow or f.crafts or 1))
-			ns.Compat.SelectRecipe(f.spellID, targetN)
+			if ns.Compat and ns.Compat.CraftRecipe then
+				ns.Compat.CraftRecipe(f.spellID, targetN)
+			else
+				ns.Compat.SelectRecipe(f.spellID, targetN)
+			end
 		end
 	end)
 end
@@ -494,8 +608,18 @@ function Companions.RefreshCraft()
 	if not (f and f.kind == "craft") then craftBar:Hide(); return end
 
 	local canNow = f.craftableNow or 0
+	local targetN = min(f.crafts or 1, max(1, canNow))
 	craftBar._title:SetText(string.format("匠途冲级 · 制作【%s】（%d / %d）", f.recipeName or "", st.skill or 0, f.to or 300))
 	craftBar._sub:SetText(string.format("需约 %d 次 · 背包当前可做 %d 次 · 达 %d 点自动切下一步", f.crafts or 1, canNow, f.to or 300))
+	if canNow > 0 then
+		craftBar._btn:SetTone("green")
+		craftBar._btn:SetLabel(string.format("一键制造 x%d", targetN))
+		craftBar._btn:SetDisabled(false)
+	else
+		craftBar._btn:SetTone("amber")
+		craftBar._btn:SetLabel("定位配方")
+		craftBar._btn:SetDisabled(false)
+	end
 	craftBar:ClearAllPoints()
 	craftBar:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 6)
 	craftBar:Show()
@@ -509,7 +633,15 @@ function Companions.Show() Companions.RefreshAH() end
 
 ns.RegisterEvent("AUCTION_HOUSE_SHOW", function()
 	ns.FocusCompiler.ClearOverrideWaypoint()
-	ns.After(0.15, Companions.RefreshAH)
+	ns.After(0.15, function()
+		Companions.RefreshAH()
+		local rep = ns.FocusCompiler and ns.FocusCompiler.GetShoppingReport and ns.FocusCompiler.GetShoppingReport()
+		if rep and rep.missingAH and #rep.missingAH > 0 then
+			ns.After(0.2, function()
+				ns.AuctionHelper.PreloadFirstMissing(rep.missingAH)
+			end)
+		end
+	end)
 end)
 ns.RegisterEvent("AUCTION_HOUSE_CLOSED", function() if ahPanel then ahPanel:Hide() end end)
 

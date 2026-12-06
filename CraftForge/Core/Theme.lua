@@ -363,23 +363,36 @@ function Theme.CreatePrimaryButton(parent, width, height, text)
 	label:SetText(text or "")
 	btn._label = label
 
+	local TONES = {
+		amber = { base = Theme.Colors.amber, hover = Theme.Colors.amberBright, press = Theme.Colors.amberPress },
+		green = { base = { 0.310, 0.760, 0.520, 1.0 }, hover = { 0.400, 0.850, 0.610, 1.0 }, press = { 0.220, 0.600, 0.400, 1.0 } },
+		jade  = { base = { 0.220, 0.760, 0.700, 1.0 }, hover = { 0.300, 0.860, 0.800, 1.0 }, press = { 0.160, 0.600, 0.550, 1.0 } },
+	}
+	btn._tone = TONES.amber
+
 	btn:SetScript("OnEnter", function(self)
 		if self._disabled then return end
-		self._bg:SetVertexColor(unpackColor(Theme.Colors.amberBright))
+		self._bg:SetVertexColor(unpackColor(self._tone.hover))
 	end)
 	btn:SetScript("OnLeave", function(self)
 		if self._disabled then return end
-		self._bg:SetVertexColor(unpackColor(Theme.Colors.amber))
+		self._bg:SetVertexColor(unpackColor(self._tone.base))
 	end)
 	btn:SetScript("OnMouseDown", function(self)
 		if self._disabled then return end
-		self._bg:SetVertexColor(unpackColor(Theme.Colors.amberPress))
+		self._bg:SetVertexColor(unpackColor(self._tone.press))
 	end)
 	btn:SetScript("OnMouseUp", function(self)
 		if self._disabled then return end
-		self._bg:SetVertexColor(unpackColor(Theme.Colors.amberBright))
+		self._bg:SetVertexColor(unpackColor(self._tone.hover))
 	end)
 
+	function btn:SetTone(toneName)
+		self._tone = TONES[toneName] or TONES.amber
+		if not self._disabled then
+			self._bg:SetVertexColor(unpackColor(self._tone.base))
+		end
+	end
 	function btn:SetLabel(t) self._label:SetText(t or "") end
 	function btn:SetDisabled(disabled)
 		self._disabled = disabled and true or false
@@ -387,7 +400,7 @@ function Theme.CreatePrimaryButton(parent, width, height, text)
 			self._bg:SetVertexColor(0.22, 0.19, 0.17, 0.78)
 			self._label:SetTextColor(0.55, 0.50, 0.46, 1)
 		else
-			self._bg:SetVertexColor(unpackColor(Theme.Colors.amber))
+			self._bg:SetVertexColor(unpackColor(self._tone.base))
 			self._label:SetTextColor(unpackColor(Theme.Colors.textDark))
 		end
 	end

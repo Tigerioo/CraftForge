@@ -615,6 +615,38 @@ function Compat.SelectRecipe(spellID, desiredCount)
 	return selected
 end
 
+-- Hardware-click 1-click recipe craft (selects recipe, fills exact count, and starts crafting!)
+function Compat.CraftRecipe(spellID, desiredCount)
+	if not finite(spellID) then return false end
+	if Compat.InCombat() then
+		ns.Print("战斗中无法制作物品。")
+		return false
+	end
+	local cnt = math.max(1, math.floor(tonumber(desiredCount) or 1))
+	Compat.SelectRecipe(spellID, cnt)
+
+	local CUI = C_TradeSkillUI
+	if CUI and CUI.CraftRecipe then
+		-- Clamp to real numAvailable when client exposes it
+		if CUI.GetRecipeInfo then
+			local okI, info = pcall(CUI.GetRecipeInfo, spellID)
+			if okI and type(info) == "table" and finite(info.numAvailable) and info.numAvailable > 0 then
+				cnt = math.min(cnt, info.numAvailable)
+			end
+		end
+		local ok = pcall(CUI.CraftRecipe, spellID, cnt)
+		if ok then return true end
+	end
+	-- Fallback: click Blizzard's ProfessionsFrame CreateAll / Create button if available
+	local pf = _G.ProfessionsFrame
+	local cp = pf and pf.CraftingPage
+	if cp and cp.CreateButton and cp.CreateButton.Click and cp.CreateButton:IsEnabled() then
+		local ok = pcall(cp.CreateButton.Click, cp.CreateButton)
+		if ok then return true end
+	end
+	return false
+end
+
 -- Check whether player has a Fishing Pole equipped (itemClass=2 Weapon, subClass=20 Fishing Poles)
 function Compat.HasFishingPoleEquipped()
 	local link = GetInventoryItemLink and GetInventoryItemLink("player", 16)

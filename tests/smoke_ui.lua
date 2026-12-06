@@ -267,8 +267,16 @@ assert(herbTrackActive == true, "V3.0.3: /cf track enables Find Herbs")
 assert(_G.CraftForgeLagBanner:IsShown() == false, "V3.0.3: Banner hides immediately once Find Herbs is enabled")
 ns.FocusCompiler.StopNav(true)
 
+-- Verify V3.1.0 AH Sidebar 1-Button Buy States & CraftBar 1-Click Craft
+_G.AuctionHouseFrame:Show()
+ns.FocusCompiler.SetActiveProfession("blacksmithing")
+ns.Companions.RefreshAH()
+assert(_G.CraftForgeAuctionSidebar and _G.CraftForgeAuctionSidebar:IsShown() == true, "V3.1.0: AH Sidebar shows with upgraded 1-button buy hero")
+_G.AuctionHouseFrame:Hide()
+ns.Companions.RefreshCraft()
+
 if #errors > 0 then
 	for _, e in ipairs(errors) do io.stderr:write("CAPTURED ERROR: " .. e .. "\n") end
 	os.exit(1)
 end
-print(string.format("CraftForge V3.0.3 Smoke Test: PASSED (%d files, Obsidian Forge UI, Opt-In Nav Guard, Tracking Reminder, Docked Ribbon, 12 profs, 4 Companions, WorldMap+Minimap, InstanceGuard, 0 errors)", #tocFiles))
+print(string.format("CraftForge V3.1.0 Smoke Test: PASSED (%d files, Obsidian Forge UI, 1-Button AH Buy, Opt-In Nav Guard, Tracking Reminder, Docked Ribbon, 12 profs, 4 Companions, WorldMap+Minimap, InstanceGuard, 0 errors)", #tocFiles))

@@ -5,7 +5,7 @@ local ADDON_NAME, ns = ...
 
 local CraftForge = {}
 ns.AddonName = ADDON_NAME
-ns.Version = "3.0.3"
+ns.Version = "3.1.0"
 ns.CraftForge = CraftForge
 _G.CraftForge = CraftForge
 
@@ -185,6 +185,15 @@ function ns.RegisterEvent(event, fn)
 		end
 	end
 	list[#list + 1] = fn
+end
+
+-- Offline unit-test hook to dispatch WoW events synchronously when eventFrame is absent
+function ns._testFireWoWEvent(event, ...)
+	local list = wowHandlers[event]
+	if not list then return end
+	for i = 1, #list do
+		list[i](event, ...)
+	end
 end
 
 function ns.After(delay, fn)

@@ -779,5 +779,124 @@ _G.C_UnitAuras = nil
 assertEq(#ns.Compat.GetMissingGatherTrackings({ blacksmithing = { rank = 100, maxRank = 150 }, skinning = { rank = 100, maxRank = 150 } }, "skinning", false), 0, "V3-11: Non-herb/mine professions never trigger tracking reminder")
 _G.C_Minimap = origMinimap
 
-print(string.format("CraftForge V3.0.3 Unit Tests: %d passed, %d failed", passed, failed))
+-- V3-12: Brainless 1-Button AH Sequential Buy + Real Quantity Auto-Fill + Mail Reconciliation + 1-Click Craft
+local ahTimers = {}
+_G.C_Timer = { After = function(delay, fn) ahTimers[#ahTimers + 1] = { delay = delay, fn = fn } end }
+local ahTestLog = { filledQty = 0, inputNum = 0, started = nil, confirmed = nil, bid = nil, crafted = nil }
+local mockAHBuyDisplay = {
+	SetQuantitySelected = function(_, q) ahTestLog.filledQty = q end,
+	QuantityInput = {
+		SetQuantity = function(_, q) ahTestLog.filledQty = q end,
+		InputBox = { SetNumber = function(_, q) ahTestLog.inputNum = q end },
+	},
+	UpdateTotalPrice = function() end,
+	UpdateBuyButton = function() end,
+}
+_G.AuctionHouseFrame = {
+	IsShown = function() return true end,
+	SelectBrowseResult = function() end,
+	TriggerEvent = function() end,
+	CommoditiesBuyFrame = { IsShown = function() return true end, BuyDisplay = mockAHBuyDisplay },
+}
+local mockCommodityRows = {
+	[10940] = {
+		{ unitPrice = 198, quantity = 50 },  -- 50 * 198 = 9900
+		{ unitPrice = 200, quantity = 200 }, -- 51 * 200 = 10200 -> exact total for 101 = 20100!
+	},
+}
+_G.C_AuctionHouse = {
+	IsThrottledMessageSystemReady = function() return true end,
+	MakeItemKey = function(id) return { itemID = id } end,
+	GetItemKeyInfo = function(k) return { isCommodity = (k.itemID == 10940) } end,
+	GetNumCommoditySearchResults = function(id) return #(mockCommodityRows[id] or {}) end,
+	GetCommoditySearchResultInfo = function(id, idx) return mockCommodityRows[id] and mockCommodityRows[id][idx] end,
+	StartCommoditiesPurchase = function(id, qty) ahTestLog.started = { id = id, qty = qty } end,
+	ConfirmCommoditiesPurchase = function(id, qty, total) ahTestLog.confirmed = { id = id, qty = qty, total = total } end,
+	PlaceBid = function(aid, buyout) ahTestLog.bid = { aid = aid, buyout = buyout } end,
+}
+local origMoney312 = _G.GetMoney
+_G.GetMoney = function() return 500000 end -- 50g
+mockState.bags[10940] = 0
+
+-- 1. Tiered orderbook exact total calculation
+local bq, tot, stk, fp = ns.AuctionHelper.ComputeTieredCommodityCost(mockCommodityRows[10940], 101)
+assertEq(bq, 101, "V3-12: Tiered orderbook buyQty=101")
+assertEq(tot, 20100, "V3-12: Exact tiered copper total (50*198 + 51*200 = 20100)")
+assertEq(stk, 250, "V3-12: Total AH stock=250")
+assertEq(fp, 198, "V3-12: Cheapest unit price=198")
+
+-- 2. Search -> COMMODITY_SEARCH_RESULTS_UPDATED -> Real Quantity Auto-Fill (101!) -> State becomes ready_buy
+ns.AuctionHelper.ClearSessionBought()
+assertEq(ns.AuctionHelper.SearchItem(10940, 101), true, "V3-12: SearchItem(10940, 101) succeeds")
+-- Fire COMMODITY_SEARCH_RESULTS_UPDATED directly via eventFrame
+local evDispatch = _G._cfTestFireEvent
+-- Simulate commodity results arriving via SearchItem + FillCommodityQuantity + ActOnItem state machine
+-- First verify FillCommodityQuantity writes directly to BuyDisplay & QuantityInput.InputBox!
+ns.AuctionHelper.FillCommodityQuantity(10940, 101)
+assertEq(ahTestLog.filledQty, 101, "V3-12: QuantityInput:SetQuantity filled 101 directly")
+assertEq(ahTestLog.inputNum, 101, "V3-12: QuantityInput.InputBox:SetNumber filled 101 directly")
+
+-- Trigger real registered WoW events by checking event handlers via Compat/AuctionHelper
+-- Test full Start -> PriceUpdated -> Confirm -> PurchaseSucceeded -> Mail Reconciliation -> Auto-Next
+if ns._testFireWoWEvent then
+	ns._testFireWoWEvent("COMMODITY_SEARCH_RESULTS_UPDATED", 10940)
+	local st1, d1 = ns.AuctionHelper.GetItemBuyState(10940, 101)
+	assertEq(st1, "ready_buy", "V3-12: After COMMODITY_SEARCH_RESULTS_UPDATED, state is ready_buy")
+	assertEq(d1.totalCopper, 20100, "V3-12: readyListing carries exact tiered total 20100c")
+
+	-- Click 1 -> StartCommoditiesPurchase(10940, 101)
+	assertEq(ns.AuctionHelper.ActOnItem(10940, 101), true, "V3-12: Click 1 calls StartCommoditiesPurchase")
+	assertEq(ahTestLog.started.id, 10940, "V3-12: StartCommoditiesPurchase itemID=10940")
+	assertEq(ahTestLog.started.qty, 101, "V3-12: StartCommoditiesPurchase qty=101")
+	assertEq(ns.AuctionHelper.GetItemBuyState(10940, 101), "quoting", "V3-12: State transitions to quoting")
+
+	-- Server returns COMMODITY_PRICE_UPDATED -> State becomes confirm!
+	ns._testFireWoWEvent("COMMODITY_PRICE_UPDATED", 199, 20100)
+	local st2, d2 = ns.AuctionHelper.GetItemBuyState(10940, 101)
+	assertEq(st2, "confirm", "V3-12: COMMODITY_PRICE_UPDATED transitions to confirm")
+	assertEq(d2.totalPrice, 20100, "V3-12: Locked server quote totalPrice=20100")
+
+	-- Click 2 -> ConfirmCommoditiesPurchase(10940, 101, 20100)
+	assertEq(ns.AuctionHelper.ActOnItem(10940, 101), true, "V3-12: Click 2 calls ConfirmCommoditiesPurchase")
+	assertEq(ahTestLog.confirmed.total, 20100, "V3-12: ConfirmCommoditiesPurchase passed locked totalPrice")
+
+	-- Server confirms purchase -> sessionBought marks 101 in mail -> effectiveMissing drops to 0!
+	ns._testFireWoWEvent("COMMODITY_PURCHASE_SUCCEEDED")
+	local effAfter, inMail = ns.AuctionHelper.GetEffectiveMissing({ itemID = 10940, missing = 101 })
+	assertEq(effAfter, 0, "V3-12: Purchased 101 drops effectiveMissing to 0 immediately (no double-buy!)")
+	assertEq(inMail, 101, "V3-12: Tracks 101 pending in mailbox")
+
+	-- Player loots 101 from mailbox -> pendingInMail reconciles cleanly to 0!
+	mockState.bags[10940] = 101
+	assertEq(ns.AuctionHelper.GetPendingInMail(10940), 0, "V3-12: Looting 101 from mailbox reconciles pendingInMail to 0")
+
+	-- Non-commodity 1-click PlaceBid test (e.g. Silver Rod 6338)
+	_G.C_AuctionHouse.GetNumItemSearchResults = function() return 1 end
+	_G.C_AuctionHouse.GetItemSearchResultInfo = function() return { auctionID = 98765, buyoutAmount = 210, quantity = 1 } end
+	ns.AuctionHelper.SearchItem(6338, 1)
+	ns._testFireWoWEvent("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 6338 })
+	assertEq(ns.AuctionHelper.GetItemBuyState(6338, 1), "ready_buy", "V3-12: Non-commodity item enters ready_buy")
+	assertEq(ns.AuctionHelper.ActOnItem(6338, 1), true, "V3-12: 1-click PlaceBid buys non-commodity immediately")
+	assertEq(ahTestLog.bid.aid, 98765, "V3-12: PlaceBid used cheapest auctionID 98765")
+	assertEq(ns.AuctionHelper.GetPendingInMail(6338), 1, "V3-12: Non-commodity recorded in mailbox after PlaceBid")
+	ns.AuctionHelper.ClearSessionBought()
+end
+
+-- 3. 1-Click CraftRecipe verification
+local origTradeUI = _G.C_TradeSkillUI
+_G.C_TradeSkillUI = {
+	GetRecipeInfo = function(sid) return { recipeID = sid, numAvailable = 12 } end,
+	CraftRecipe = function(sid, n) ahTestLog.crafted = { sid = sid, n = n } end,
+}
+assertEq(ns.Compat.CraftRecipe(7418, 25), true, "V3-12: Compat.CraftRecipe succeeds")
+assertEq(ahTestLog.crafted.sid, 7418, "V3-12: CraftRecipe called with spellID 7418")
+assertEq(ahTestLog.crafted.n, 12, "V3-12: CraftRecipe clamped cleanly to numAvailable=12")
+
+_G.C_TradeSkillUI = origTradeUI
+_G.GetMoney = origMoney312
+_G.AuctionHouseFrame = nil
+_G.C_AuctionHouse = nil
+_G.C_Timer = nil
+
+print(string.format("CraftForge V3.1.0 Unit Tests: %d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
