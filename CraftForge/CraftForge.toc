@@ -4,7 +4,7 @@
 ## Notes: Obsidian Forge profession workbench with dynamic DP minimum-cost leveling, AH price scanner, bag-stock priority, level/gold guards, and TSP gathering radar for WoW: Forever.
 ## Notes-zhCN: 魔兽世界无限服黑曜工坊专业助手：动态最省金DP规划、拍卖行扫价与Auctionator联动、背包存货0成本优先消化、角色等级与金币预算守卫、TSP采集闭环与四端伴随自动化。
 ## Author: Tigerio
-## Version: 3.1.0
+## Version: 3.2.0
 ## IconTexture: Interface\Icons\Trade_BlackSmithing
 ## AddonCompartmentFunc: CraftForge_OnAddonCompartmentClick
 ## OptionalDeps: Polestar, Polestar_Nav, Auctionator, TradeSkillMaster, TomTom

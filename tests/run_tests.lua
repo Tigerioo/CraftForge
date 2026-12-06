@@ -898,5 +898,87 @@ _G.AuctionHouseFrame = nil
 _G.C_AuctionHouse = nil
 _G.C_Timer = nil
 
-print(string.format("CraftForge V3.1.0 Unit Tests: %d passed, %d failed", passed, failed))
+-- V3-13: Polestar-Grade Road Pathing, Path.Sight Smoothing, Orthogonal Projection, Auto-Reroute & Minimap Circle Clipping
+-- 1. Exact orthogonal segment projection (walking down middle of a 200-yd straight road has 0 yd off-path!)
+local roadL = {
+	{ x = 0, y = 0 },
+	{ x = 200, y = 0 },
+	{ x = 200, y = 120 },
+}
+local pMid = ns.NavBridge.ProjectToPath(100, 3, roadL, nil, 1, false)
+assertTrue(pMid ~= nil and pMid.valid, "V3-13: Orthogonal projection valid on long straight road")
+assertEq(pMid.segIdx, 1, "V3-13: Projects onto segment 1")
+assertTrue(math.abs(pMid.projX - 100) < 0.01 and math.abs(pMid.projY) < 0.01, "V3-13: Exact perpendicular foot at (100, 0)")
+assertTrue(math.abs(pMid.offYards - 3) < 0.01, "V3-13: True off-path distance is 3 yd (not 100 yd vertex dist!)")
+assertTrue(math.abs(pMid.remYards - 220) < 0.01, "V3-13: Exact remaining road distance is 220 yd")
+
+-- 2. Path.Sight line-of-sight smoothing compacts jagged 90-degree ADT cell zig-zags
+local findCalls = 0
+local lastFindOpts = nil
+_G.Polestar_NavEngine = {
+	Available = function() return true end,
+	Sight = function(_, x1, y1, _, x2, y2)
+		-- Open ground when y <= 10; wall blocks crossing y > 10 diagonally
+		return (y1 <= 10 and y2 <= 10)
+	end,
+	Find = function(cont, from, to, cb, opts)
+		findCalls = findCalls + 1
+		lastFindOpts = opts
+		-- Return jagged 5-point path with 90-deg corner at (100, 0) -> (100, 100)
+		local raw = {
+			{ x = from.x, y = from.y },
+			{ x = from.x + 25, y = from.y + 4 },
+			{ x = from.x + 50, y = from.y + 1 },
+			{ x = from.x + 75, y = from.y + 3 },
+			{ x = from.x + 100, y = from.y },
+			{ x = from.x + 100, y = from.y + 100 },
+		}
+		cb(raw, 200, { yards = 200 })
+		return nil
+	end,
+	Cancel = function() end,
+}
+
+local smoothed = ns.NavBridge.SmoothPath(0, {
+	{ x = 0, y = 0 }, { x = 25, y = 4 }, { x = 50, y = 1 }, { x = 75, y = 3 }, { x = 100, y = 0 }, { x = 100, y = 100 }
+}, "Alliance")
+assertTrue(#smoothed == 3, "V3-13: SmoothPath compacts 4 open-ground zig-zag cells down to 3 clean corner points (got " .. #smoothed .. ")")
+
+-- 3. Faction-aware Polestar_NavEngine.Find + Corner-aware Aim + STRAY auto-reroute
+local origGetTime313 = _G.GetTime
+local simTime = 1000
+_G.GetTime = function() return simTime end
+mockState.mapID = 1453
+mockState.px, mockState.py = 50, 50
+ns.FocusCompiler.StartNav(true)
+ns.FocusCompiler.NavigateToAuctioneer()
+ns.NavBridge.Update(true)
+assertTrue(findCalls >= 1, "V3-13: Queries Polestar_NavEngine.Find")
+assertEq(lastFindOpts and lastFindOpts.profile, "Alliance", "V3-13: Passes player faction profile to Polestar_NavEngine")
+assertEq(ns.NavBridge.GetState().isRoadPath, true, "V3-13: Marks resolved route as real road path")
+
+-- Verify corner-aware GetAimPoint stops at the 90-degree corner instead of cutting through wall
+local nsPts = ns.NavBridge.GetState().points
+local cornerX, cornerY = nsPts[#nsPts - 1].x, nsPts[#nsPts - 1].y
+local aimX, aimY = ns.NavBridge.GetAimPoint(cornerX - 18, cornerY)
+assertTrue(math.abs(aimX - cornerX) < 1 and math.abs(aimY - cornerY) < 1, "V3-13: Corner-aware lookahead holds at 90-deg corner instead of cutting wall")
+
+-- Move far off-path (> HARD_STRAY_YARDS) after cooldown -> triggers automatic reroute!
+local callsBeforeStray = findCalls
+simTime = simTime + 5
+mockState.px, mockState.py = 25, 25 -- far away in Stormwind
+ns.NavBridge.Update(false)
+assertTrue(findCalls > callsBeforeStray, "V3-13: Straying far off road automatically triggers live reroute!")
+
+-- 4. Exact Minimap Circle-Segment Clipper (ray-circle math)
+local cx1, cy1, cx2, cy2 = ns.MinimapOverlay.ClipSegmentToCircle(0, 0, 100, 0, 50)
+assertTrue(cx1 == 0 and cy1 == 0 and math.abs(cx2 - 50) < 0.01 and math.abs(cy2) < 0.01, "V3-13: ClipSegmentToCircle clips segment cleanly at rim r=50")
+local ox1 = ns.MinimapOverlay.ClipSegmentToCircle(60, 60, 90, 90, 50)
+assertEq(ox1, nil, "V3-13: ClipSegmentToCircle returns nil for segments completely outside rim")
+
+_G.Polestar_NavEngine = nil
+_G.GetTime = origGetTime313
+ns.FocusCompiler.StopNav(true)
+
+print(string.format("CraftForge V3.2.0 Unit Tests: %d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end

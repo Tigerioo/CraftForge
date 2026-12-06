@@ -1,7 +1,10 @@
 -- CraftForge Nav/MapOverlay.lua
--- Original Obsidian Forge WorldMapFrame canvas overlay:
---   * Quenched Jade (#42D4C4) city/overland navigation routes (zero color clash with Polestar!)
---   * Forge Amber (#F09D46) gathering TSP closed-loop + directional chevrons + clickable numbered pins
+-- Original Obsidian Forge WorldMapFrame canvas overlay (Polestar-grade live road rendering):
+--   * Quenched Jade (#42D4C4) real road navigation routes starting live from player position
+--   * Walked-tail fade behind player + smooth round bend joints + evenly spaced directional chevrons
+--   * Dashed straight-line fallback while awaiting road resolution (unmistakable vs real road)
+--   * Forge Amber (#F09D46) road-snapped gathering loop + clickable numbered pins
+--   * 4 Hz live movement refresh while WorldMapFrame is open (zero cost when map is closed)
 --   * Top-centered dismissible obsidian legend pill (D-07)
 
 local _, ns = ...
@@ -9,18 +12,26 @@ local _, ns = ...
 local MapOverlay = {}
 ns.MapOverlay = MapOverlay
 
-local ipairs, max, min, sqrt = ipairs, math.max, math.min, math.sqrt
+local ipairs, max, min, sqrt, abs = ipairs, math.max, math.min, math.sqrt, math.abs
 
 local overlay
 local linePool = {}
+local jointPool = {}
 local chevronPool = {}
 local pinPool = {}
 local dotPool = {}
 local pulseRing, legendBar
 local pulseT = 0
+local moveCheckAccum = 0
+local lastPlayerX, lastPlayerY = nil, nil
 local lastMapID, lastW, lastH, lastScale, lastVersion = nil, 0, 0, 0, 0
 local renderVersion = 1
 local legendDismissed = false
+
+local JOINT_COS = 0.96 -- ~16 deg turn gets a smooth round corner disc
+local MAX_LINES = 640
+local MAX_JOINTS = 260
+local MAX_CHEVRONS = 48
 
 local function bumpVersion() renderVersion = renderVersion + 1 end
 
@@ -33,6 +44,19 @@ local function acquireLine(index)
 		line:SetTexture(ns.Theme.WHITE)
 		pair = { line = line, outline = outline }
 		linePool[index] = pair
+	end
+	return pair
+end
+
+local function acquireJoint(index)
+	local pair = jointPool[index]
+	if not pair then
+		local outline = overlay:CreateTexture(nil, "ARTWORK", nil, -1)
+		outline:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+		local core = overlay:CreateTexture(nil, "ARTWORK", nil, 1)
+		core:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+		pair = { core = core, outline = outline }
+		jointPool[index] = pair
 	end
 	return pair
 end
@@ -127,10 +151,14 @@ local function acquirePin(index)
 	return pin
 end
 
-local function hideUnused(usedLines, usedChevrons, usedDots, usedPins)
+local function hideUnused(usedLines, usedJoints, usedChevrons, usedDots, usedPins)
 	for i = usedLines + 1, #linePool do
 		linePool[i].line:Hide()
 		linePool[i].outline:Hide()
+	end
+	for i = usedJoints + 1, #jointPool do
+		jointPool[i].core:Hide()
+		jointPool[i].outline:Hide()
 	end
 	for i = usedChevrons + 1, #chevronPool do
 		chevronPool[i].a:Hide()
@@ -140,64 +168,170 @@ local function hideUnused(usedLines, usedChevrons, usedDots, usedPins)
 	for i = usedPins + 1, #pinPool do pinPool[i]:Hide() end
 end
 
-local function drawSegment(lineIdx, x1, y1, x2, y2, width, color, outlineColor)
-	local pair = acquireLine(lineIdx)
+local function drawSegment(counters, x1, y1, x2, y2, width, color, outlineColor, alphaMul)
+	if counters.lines >= MAX_LINES then return end
+	counters.lines = counters.lines + 1
+	local aMul = alphaMul or 1
+	local pair = acquireLine(counters.lines)
 	local ol, ln = pair.outline, pair.line
 	ol:SetStartPoint("TOPLEFT", overlay, x1, -y1)
 	ol:SetEndPoint("TOPLEFT", overlay, x2, -y2)
 	ol:SetThickness(width + 2.4)
-	ol:SetVertexColor(outlineColor[1], outlineColor[2], outlineColor[3], outlineColor[4] or 0.85)
+	ol:SetVertexColor(outlineColor[1], outlineColor[2], outlineColor[3], (outlineColor[4] or 0.85) * aMul)
 	ol:Show()
 
 	ln:SetStartPoint("TOPLEFT", overlay, x1, -y1)
 	ln:SetEndPoint("TOPLEFT", overlay, x2, -y2)
 	ln:SetThickness(width)
-	ln:SetVertexColor(color[1], color[2], color[3], color[4] or 0.95)
+	ln:SetVertexColor(color[1], color[2], color[3], (color[4] or 0.95) * aMul)
 	ln:Show()
 end
 
--- Draw a crisp small directional arrowhead '>' at midpoint of segment (x1,y1)->(x2,y2)
-local function drawChevron(chevIdx, x1, y1, x2, y2, armLen, thickness, color)
-	local dx, dy = x2 - x1, y2 - y1
-	local len = sqrt(dx * dx + dy * dy)
-	if len < armLen * 3.5 then return false end
-	local ux, uy = dx / len, dy / len
+local function drawJoint(counters, x, y, width, color, outlineColor, alphaMul)
+	if counters.joints >= MAX_JOINTS then return end
+	counters.joints = counters.joints + 1
+	local aMul = alphaMul or 1
+	local pair = acquireJoint(counters.joints)
+	local oSz = width + 2.4
+	pair.outline:SetSize(oSz, oSz)
+	pair.outline:ClearAllPoints()
+	pair.outline:SetPoint("CENTER", overlay, "TOPLEFT", x, -y)
+	pair.outline:SetVertexColor(outlineColor[1], outlineColor[2], outlineColor[3], (outlineColor[4] or 0.85) * aMul)
+	pair.outline:Show()
+
+	pair.core:SetSize(width, width)
+	pair.core:ClearAllPoints()
+	pair.core:SetPoint("CENTER", overlay, "TOPLEFT", x, -y)
+	pair.core:SetVertexColor(color[1], color[2], color[3], (color[4] or 0.95) * aMul)
+	pair.core:Show()
+end
+
+local function drawChevronAt(counters, mx, my, ux, uy, armLen, thickness, color, alphaMul)
+	if counters.chevrons >= MAX_CHEVRONS then return end
+	counters.chevrons = counters.chevrons + 1
+	local aMul = alphaMul or 0.92
 	local px, py = -uy, ux
-	local mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
 	local bx = mx - ux * armLen
 	local by = my - uy * armLen
-
-	local ch = acquireChevron(chevIdx)
-	ch.a:SetStartPoint("TOPLEFT", overlay, bx + px * armLen * 0.75, -(by + py * armLen * 0.75))
+	local ch = acquireChevron(counters.chevrons)
+	ch.a:SetStartPoint("TOPLEFT", overlay, bx + px * armLen * 0.72, -(by + py * armLen * 0.72))
 	ch.a:SetEndPoint("TOPLEFT", overlay, mx, -my)
 	ch.a:SetThickness(thickness)
-	ch.a:SetVertexColor(color[1], color[2], color[3], 0.95)
+	ch.a:SetVertexColor(color[1], color[2], color[3], aMul)
 	ch.a:Show()
 
-	ch.b:SetStartPoint("TOPLEFT", overlay, bx - px * armLen * 0.75, -(by - py * armLen * 0.75))
+	ch.b:SetStartPoint("TOPLEFT", overlay, bx - px * armLen * 0.72, -(by - py * armLen * 0.72))
 	ch.b:SetEndPoint("TOPLEFT", overlay, mx, -my)
 	ch.b:SetThickness(thickness)
-	ch.b:SetVertexColor(color[1], color[2], color[3], 0.95)
+	ch.b:SetVertexColor(color[1], color[2], color[3], aMul)
 	ch.b:Show()
-	return true
+end
+
+-- Draw dashed straight fallback line (visually distinct from resolved real road lines)
+local function drawDashedSegment(counters, x1, y1, x2, y2, width, color, outlineColor, dashLen, gapLen, alphaMul)
+	local dx, dy = x2 - x1, y2 - y1
+	local len = sqrt(dx * dx + dy * dy)
+	if len < 2 then return end
+	local ux, uy = dx / len, dy / len
+	local step = dashLen + gapLen
+	local d = 0
+	while d < len and counters.lines < MAX_LINES do
+		local dEnd = min(len, d + dashLen)
+		drawSegment(counters, x1 + ux * d, y1 + uy * d, x1 + ux * dEnd, y1 + uy * dEnd, width, color, outlineColor, alphaMul)
+		d = d + step
+	end
+end
+
+-- Project a list of world points onto screen coords (filtered by minPx simplification)
+local function projectWorldList(C, continent, pts, fromIdx, toIdx, mapID, w, h, minPx)
+	local out = {}
+	local lastX, lastY = nil, nil
+	for i = fromIdx, toIdx do
+		local pt = pts[i]
+		local mx, my = C.WorldToMap(continent, pt.x, pt.y, mapID)
+		if mx and my and mx >= -8 and mx <= 108 and my >= -8 and my <= 108 then
+			local cx, cy = mx / 100 * w, my / 100 * h
+			if not lastX or i == toIdx or sqrt((cx - lastX) ^ 2 + (cy - lastY) ^ 2) >= minPx then
+				out[#out + 1] = { x = cx, y = cy }
+				lastX, lastY = cx, cy
+			end
+		end
+	end
+	return out
+end
+
+-- Draw a clean outlined screen polyline with smooth round corner joints & spaced directional chevrons
+local function drawStyledPolyline(counters, screenPts, width, color, outlineColor, alphaMul, chevSpacing, chevArm, chevThick, chevColor)
+	local n = #screenPts
+	if n < 2 then return end
+	local prevUX, prevUY = nil, nil
+	local chevAccum = chevSpacing and (chevSpacing * 0.45) or 0
+
+	for i = 1, n - 1 do
+		local a, b = screenPts[i], screenPts[i + 1]
+		local dx, dy = b.x - a.x, b.y - a.y
+		local len = sqrt(dx * dx + dy * dy)
+		if len >= 1 then
+			local ux, uy = dx / len, dy / len
+			-- Smooth round joint on sharp turns (> ~16 deg)
+			if prevUX and (prevUX * ux + prevUY * uy) < JOINT_COS then
+				drawJoint(counters, a.x, a.y, width, color, outlineColor, alphaMul)
+			end
+			drawSegment(counters, a.x, a.y, b.x, b.y, width, color, outlineColor, alphaMul)
+
+			if chevSpacing and chevSpacing > 0 then
+				local cursor = chevSpacing - chevAccum
+				while cursor <= len - chevArm * 1.4 do
+					drawChevronAt(counters, a.x + ux * cursor, a.y + uy * cursor, ux, uy, chevArm, chevThick, chevColor or outlineColor, 0.90 * (alphaMul or 1))
+					cursor = cursor + chevSpacing
+				end
+				chevAccum = (chevAccum + len) % chevSpacing
+			end
+			prevUX, prevUY = ux, uy
+		end
+	end
+end
+
+-- Draw fading walked tail behind player's live projection (going backward up to tailMaxPx screen px)
+local function drawWalkedTail(counters, screenTail, width, color, outlineColor, tailMaxPx)
+	local n = #screenTail
+	if n < 2 or tailMaxPx <= 1 then return end
+	local walkedPx = 0
+	for i = n, 2, -1 do
+		local b, a = screenTail[i], screenTail[i - 1]
+		local dx, dy = a.x - b.x, a.y - b.y
+		local len = sqrt(dx * dx + dy * dy)
+		if len >= 1 then
+			if walkedPx >= tailMaxPx then break end
+			local take = min(len, tailMaxPx - walkedPx)
+			local frac = take / len
+			local ex, ey = b.x + dx * frac, b.y + dy * frac
+			local midRatio = (walkedPx + take * 0.5) / tailMaxPx
+			local alpha = 0.36 * (1 - midRatio)
+			if alpha > 0.04 then
+				drawSegment(counters, ex, ey, b.x, b.y, width * 0.88, color, outlineColor, alpha)
+			end
+			walkedPx = walkedPx + take
+		end
+	end
 end
 
 local function render(mapID, w, h)
 	local db = ns.GetDB()
 	local T = ns.Theme
 	local C = ns.Compat
-	local usedLines, usedChevrons, usedDots, usedPins = 0, 0, 0, 0
+	local counters = { lines = 0, joints = 0, chevrons = 0, dots = 0, pins = 0 }
 	if pulseRing then pulseRing:Hide() end
 	if legendBar then legendBar:Hide() end
 
 	if not (mapID and w > 10 and h > 10) then
-		hideUnused(0, 0, 0, 0)
+		hideUnused(0, 0, 0, 0, 0)
 		return
 	end
 
 	-- Explicit opt-in guard: hide ALL map routes, loops, pins, and legend when player has not started leveling nav!
 	if not (ns.FocusCompiler and ns.FocusCompiler.IsNavActive and ns.FocusCompiler.IsNavActive()) then
-		hideUnused(0, 0, 0, 0)
+		hideUnused(0, 0, 0, 0, 0)
 		return
 	end
 
@@ -207,23 +341,26 @@ local function render(mapID, w, h)
 	local baseWidth = max(2, ((db.nav and db.nav.routeLineWidth) or 4) * invScale)
 	local pinSize = max(12, min(26, 20 * invScale))
 	local dotSize = max(4, min(10, 7 * invScale))
-	local chevArm = max(4, 5.5 * invScale)
-	local chevThick = max(1.3, 1.8 * invScale)
+	local chevArm = max(3.6, 5.2 * invScale)
+	local chevThick = max(1.3, 1.7 * invScale)
+	local chevSpacing = max(54, 88 * invScale)
+	local minSegPx = max(3.5, 5.5 * invScale)
 
-	-- 1. Gathering TSP Closed-Loop Route & Node Markers
+	-- 1. Gathering TSP Closed-Loop Route (road-snapped upcoming legs + muted overview loop) & Node Markers
 	local rpState = ns.RoutePlanner and ns.RoutePlanner.GetState()
 	local fcState = ns.FocusCompiler and ns.FocusCompiler.GetState()
 	local profDef = fcState and fcState.profDef
 	local isGatherActive = profDef and profDef.category == "gathering"
 	local isStationaryFishing = isGatherActive and profDef.key == "fishing" and not (db.nav and db.nav.fishingPatrolMode)
+	local navState = ns.NavBridge and ns.NavBridge.GetState()
 
 	if isGatherActive and rpState and rpState.mapID == mapID then
 		if db.nav.showWorldMapNodes and rpState.allZoneNodes then
 			local maxDots = min(#rpState.allZoneNodes, 180)
 			for i = 1, maxDots do
 				local n = rpState.allZoneNodes[i]
-				usedDots = usedDots + 1
-				local dot = acquireDot(usedDots)
+				counters.dots = counters.dots + 1
+				local dot = acquireDot(counters.dots)
 				dot:SetSize(dotSize, dotSize)
 				dot:ClearAllPoints()
 				dot:SetPoint("CENTER", overlay, "TOPLEFT", n.x / 100 * w, -n.y / 100 * h)
@@ -239,29 +376,44 @@ local function render(mapID, w, h)
 		end
 
 		local nodes = rpState.nodes or {}
-		-- Only draw closed-loop polygon & numbered patrol pins when NOT in stationary fishing mode (D-05)
+		-- Only draw closed-loop & numbered patrol pins when NOT in stationary fishing mode (D-05)
 		if not isStationaryFishing then
 			if db.nav.showWorldMapRoute and #nodes >= 2 then
-				for i = 1, #nodes do
+				local nNodes = #nodes
+				local curIdx = rpState.currentIdx or 1
+				for i = 1, nNodes do
 					local a = nodes[i]
-					local b = nodes[(i % #nodes) + 1]
-					local x1, y1 = a.x / 100 * w, a.y / 100 * h
-					local x2, y2 = b.x / 100 * w, b.y / 100 * h
-					usedLines = usedLines + 1
-					local isNextLeg = (i == rpState.currentIdx)
-					local col = isNextLeg and T.Colors.navRoute or T.Colors.gatherRoute
-					local outCol = isNextLeg and T.Colors.navOutline or T.Colors.gatherOutline
-					drawSegment(usedLines, x1, y1, x2, y2, isNextLeg and (baseWidth * 1.15) or (baseWidth * 0.82), col, outCol)
-					if usedChevrons < 60 and drawChevron(usedChevrons + 1, x1, y1, x2, y2, chevArm, chevThick, outCol) then
-						usedChevrons = usedChevrons + 1
+					local b = nodes[(i % nNodes) + 1]
+					-- Determine how many legs ahead of currentIdx this leg sits (0 = cur -> cur+1)
+					local offset = (i - curIdx) % nNodes
+					local isNearUpcoming = (offset <= 3)
+					local roadPts = nil
+					local c1, ax, ay = C.MapToWorld(mapID, a.x, a.y)
+					local c2, bx, by = C.MapToWorld(mapID, b.x, b.y)
+					if c1 and c2 and c1 == c2 and ns.NavBridge and ns.NavBridge.GetGatherLegPath then
+						roadPts = ns.NavBridge.GetGatherLegPath(c1, ax, ay, bx, by)
+					end
+
+					if roadPts and #roadPts >= 2 then
+						local sPts = projectWorldList(C, c1, roadPts, 1, #roadPts, mapID, w, h, minSegPx)
+						local alpha = isNearUpcoming and 0.90 or 0.52
+						local lw = isNearUpcoming and (baseWidth * 0.90) or (baseWidth * 0.72)
+						drawStyledPolyline(counters, sPts, lw, T.Colors.gatherRoute, T.Colors.gatherOutline, alpha,
+							isNearUpcoming and chevSpacing or nil, chevArm, chevThick, T.Colors.gatherOutline)
+					else
+						local x1, y1 = a.x / 100 * w, a.y / 100 * h
+						local x2, y2 = b.x / 100 * w, b.y / 100 * h
+						local alpha = isNearUpcoming and 0.62 or 0.38
+						drawDashedSegment(counters, x1, y1, x2, y2, baseWidth * 0.68, T.Colors.gatherRoute, T.Colors.gatherOutline,
+							7 * invScale, 5 * invScale, alpha)
 					end
 				end
 			end
 
 			if db.nav.showWorldMapNodes then
 				for i, node in ipairs(nodes) do
-					usedPins = usedPins + 1
-					local pin = acquirePin(usedPins)
+					counters.pins = counters.pins + 1
+					local pin = acquirePin(counters.pins)
 					local isCurrent = (i == rpState.currentIdx)
 					local onCD = ns.RoutePlanner.IsNodeOnCooldown(node)
 					local sz = isCurrent and (pinSize * 1.34) or pinSize
@@ -298,52 +450,60 @@ local function render(mapID, w, h)
 			if legendBar and not legendDismissed then
 				local zName = C.GetMapName(mapID)
 				local vis = ns.RoutePlanner.GetVisitedCount()
-				legendBar._text:SetText(string.format("匠途闭环 · %s（%d 节点，已巡 %d）· 左键设目标 / 右键跳过", zName, #nodes, vis))
+				local roadTag = (navState and navState.isRoadPath) and " · 实时路网" or ""
+				legendBar._text:SetText(string.format("匠途闭环 · %s（%d 点，已巡 %d%s）· 左键设目标/右键跳过", zName, #nodes, vis, roadTag))
 				legendBar:Show()
 			end
 		end
 	end
 
-	-- 2. Active Navigation Path (Quenched Jade #42D4C4 road polyline -> zero clash with other addons!)
+	-- 2. Active Navigation Path (Quenched Jade #42D4C4 live road line + walked-tail fade!)
 	local wp = ns.FocusCompiler and ns.FocusCompiler.GetActiveWaypoint()
 	if db.nav.showWorldMapRoute and wp and wp.mapID then
-		local navState = ns.NavBridge and ns.NavBridge.GetState()
 		if navState and navState.continent and navState.points and #navState.points >= 2 then
-			local prevX, prevY = nil, nil
-			local stepStride = (#navState.points > 120) and 2 or 1
-			for i = 1, #navState.points, stepStride do
-				local pt = navState.points[i]
-				local mx, my = C.WorldToMap(navState.continent, pt.x, pt.y, mapID)
-				if mx and my and mx >= -5 and mx <= 105 and my >= -5 and my <= 105 then
-					local cx, cy = mx / 100 * w, my / 100 * h
-					if prevX and prevY then
-						local distPx = sqrt((cx - prevX)^2 + (cy - prevY)^2)
-						if distPx >= 3 or i == #navState.points then
-							usedLines = usedLines + 1
-							drawSegment(usedLines, prevX, prevY, cx, cy, baseWidth, T.Colors.navRoute, T.Colors.navOutline)
-							prevX, prevY = cx, cy
-						end
-					else
-						prevX, prevY = cx, cy
-					end
-				else
-					prevX, prevY = nil, nil
+			local pts = navState.points
+			local prog = navState.progress
+			local pc, pwx, pwy = C.GetPlayerWorldPosition()
+
+			if navState.isRoadPath then
+				local segIdx = (prog and prog.valid and prog.segIdx) or 1
+				local projX = (prog and prog.valid and prog.projX) or pts[1].x
+				local projY = (prog and prog.valid and prog.projY) or pts[1].y
+
+				-- 2a. Walked-tail fade behind player's live projection
+				if prog and prog.valid and prog.along and prog.along > 4 then
+					local tailWorld = {}
+					for i = 1, segIdx do tailWorld[#tailWorld + 1] = pts[i] end
+					tailWorld[#tailWorld + 1] = { x = projX, y = projY }
+					local sTail = projectWorldList(C, navState.continent, tailWorld, 1, #tailWorld, mapID, w, h, minSegPx)
+					drawWalkedTail(counters, sTail, baseWidth, T.Colors.navRoute, T.Colors.navOutline, 92 * invScale)
 				end
-			end
-			local lastPt = navState.points[#navState.points]
-			local lmx, lmy = C.WorldToMap(navState.continent, lastPt.x, lastPt.y, mapID)
-			if prevX and prevY and lmx and lmy then
-				local lcx, lcy = lmx / 100 * w, lmy / 100 * h
-				if sqrt((lcx - prevX)^2 + (lcy - prevY)^2) >= 1 then
-					usedLines = usedLines + 1
-					drawSegment(usedLines, prevX, prevY, lcx, lcy, baseWidth, T.Colors.navRoute, T.Colors.navOutline)
+
+				-- 2b. Live route ahead: start cleanly from player (within 60 yd) -> projection -> goal!
+				local aheadWorld = {}
+				if pc == navState.continent and pwx and pwy and (not prog or not prog.valid or prog.offYards <= 60) then
+					aheadWorld[#aheadWorld + 1] = { x = pwx, y = pwy }
+				end
+				aheadWorld[#aheadWorld + 1] = { x = projX, y = projY }
+				for i = segIdx + 1, #pts do
+					aheadWorld[#aheadWorld + 1] = pts[i]
+				end
+				local sAhead = projectWorldList(C, navState.continent, aheadWorld, 1, #aheadWorld, mapID, w, h, minSegPx)
+				drawStyledPolyline(counters, sAhead, baseWidth, T.Colors.navRoute, T.Colors.navOutline, 1.0,
+					chevSpacing, chevArm, chevThick, T.Colors.navOutline)
+			else
+				-- Unresolved straight bearing fallback -> dashed jade line (visually distinct from road)
+				local sStraight = projectWorldList(C, navState.continent, pts, 1, #pts, mapID, w, h, 2)
+				if #sStraight >= 2 then
+					drawDashedSegment(counters, sStraight[1].x, sStraight[1].y, sStraight[#sStraight].x, sStraight[#sStraight].y,
+						baseWidth * 0.88, T.Colors.navRoute, T.Colors.navOutline, 8 * invScale, 5 * invScale, 0.58)
 				end
 			end
 		end
 
 		if wp.mapID == mapID and not wp.isGather then
-			usedPins = usedPins + 1
-			local pin = acquirePin(usedPins)
+			counters.pins = counters.pins + 1
+			local pin = acquirePin(counters.pins)
 			local sz = pinSize * 1.45
 			pin:SetSize(sz, sz)
 			pin:ClearAllPoints()
@@ -371,7 +531,7 @@ local function render(mapID, w, h)
 		end
 	end
 
-	hideUnused(usedLines, usedChevrons, usedDots, usedPins)
+	hideUnused(counters.lines, counters.joints, counters.chevrons, counters.dots, counters.pins)
 end
 
 local function attachToWorldMap()
@@ -391,7 +551,7 @@ local function attachToWorldMap()
 
 	-- Compact WorldMap Legend Pill at TOP center below map title bar (D-07)
 	legendBar = CreateFrame("Frame", "CraftForgeMapLegend", WorldMapFrame)
-	legendBar:SetSize(410, 24)
+	legendBar:SetSize(436, 24)
 	legendBar:SetPoint("TOP", WorldMapFrame, "TOP", 0, -30)
 	legendBar:SetFrameStrata("HIGH")
 	T.StylePanel(legendBar, T.Colors.bgCard, T.Colors.borderAccent, { topSheen = true, accentBar = true, accentColor = T.Colors.amber })
@@ -412,17 +572,33 @@ local function attachToWorldMap()
 			if legendBar then legendBar:Hide() end
 			return
 		end
+		local dt = elapsed or 0.016
+		if pulseRing and pulseRing:IsShown() then
+			pulseT = pulseT + dt * 3.2
+			pulseRing:SetAlpha(0.18 + 0.22 * (0.5 + 0.5 * math.sin(pulseT)))
+		end
+
+		-- 4 Hz live movement check while WorldMap is open so road line trims & reroutes smoothly!
+		moveCheckAccum = moveCheckAccum + dt
+		if moveCheckAccum >= 0.25 then
+			moveCheckAccum = 0
+			if ns.FocusCompiler and ns.FocusCompiler.IsNavActive and ns.FocusCompiler.IsNavActive() then
+				local _, pwx, pwy = ns.Compat.GetPlayerWorldPosition()
+				if pwx and pwy then
+					if not lastPlayerX or sqrt((pwx - lastPlayerX) ^ 2 + (pwy - lastPlayerY) ^ 2) >= 4 then
+						lastPlayerX, lastPlayerY = pwx, pwy
+						bumpVersion()
+					end
+				end
+			end
+		end
+
 		local mapID = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
 		local w = canvas:GetWidth() or 0
 		local h = canvas:GetHeight() or 0
 		local curScale = (WorldMapFrame.GetCanvasScale and WorldMapFrame:GetCanvasScale()) or 1
 
-		if pulseRing and pulseRing:IsShown() then
-			pulseT = pulseT + (elapsed or 0.016) * 3.2
-			pulseRing:SetAlpha(0.18 + 0.22 * (0.5 + 0.5 * math.sin(pulseT)))
-		end
-
-		if mapID ~= lastMapID or w ~= lastW or h ~= lastH or math.abs(curScale - lastScale) > 0.001 or renderVersion ~= lastVersion then
+		if mapID ~= lastMapID or w ~= lastW or h ~= lastH or abs(curScale - lastScale) > 0.001 or renderVersion ~= lastVersion then
 			lastMapID, lastW, lastH, lastScale, lastVersion = mapID, w, h, curScale, renderVersion
 			pcall(render, mapID, w, h)
 		end

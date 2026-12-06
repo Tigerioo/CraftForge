@@ -330,6 +330,19 @@ end
 
 function RoutePlanner.GetState() return state end
 
+local lastAdaptAt = 0
+
+local function nodeDistYards(C, mapID, px, py, node)
+	if C.MapToWorld and C.WorldDistance then
+		local c1, wx1, wy1 = C.MapToWorld(mapID, px, py)
+		local c2, wx2, wy2 = C.MapToWorld(mapID, node.x, node.y)
+		local d = C.WorldDistance(c1, wx1, wy1, c2, wx2, wy2)
+		if d then return d end
+	end
+	local wY, hY = C.GetMapSizeYards(mapID)
+	return sqrt(((node.x - px) / 100 * wY) ^ 2 + ((node.y - py) / 100 * hY) ^ 2)
+end
+
 function RoutePlanner.CheckArrival(playerMapID, px, py)
 	if not (state.mapID and playerMapID == state.mapID and px and py) then return false end
 	local db = ns.GetDB()
@@ -342,19 +355,46 @@ function RoutePlanner.CheckArrival(playerMapID, px, py)
 
 	local thresholdYards = (db.nav and db.nav.gatherArrivalYards) or 20
 	local C = ns.Compat
-	local distYards
-	if C.MapToWorld and C.WorldDistance then
-		local c1, wx1, wy1 = C.MapToWorld(playerMapID, px, py)
-		local c2, wx2, wy2 = C.MapToWorld(state.mapID, node.x, node.y)
-		distYards = C.WorldDistance(c1, wx1, wy1, c2, wx2, wy2)
-	end
-	if not distYards then
-		local wY, hY = C.GetMapSizeYards(state.mapID)
-		distYards = sqrt(((node.x - px) / 100 * wY)^2 + ((node.y - py) / 100 * hY)^2)
-	end
-	if distYards <= thresholdYards then
+	local curDist = nodeDistYards(C, state.mapID, px, py, node)
+	if curDist <= thresholdYards then
 		RoutePlanner.MarkCurrentVisited()
 		return true
+	end
+
+	-- Smart GPS Off-Loop Auto-Adaptation:
+	--   1. If player wandered right onto another unvisited node (<= 26 yd), mark it & advance from there!
+	--   2. If player detoured far off current target (> 160 yd) and another unvisited node is > 90 yd closer,
+	--      smoothly re-lock currentIdx to the closer unvisited node (8s hysteresis).
+	local n = #state.nodes
+	if n >= 3 then
+		local bestIdx, bestDist = nil, math.huge
+		for i = 1, n do
+			if i ~= state.currentIdx and not RoutePlanner.IsNodeOnCooldown(state.nodes[i]) then
+				local d = nodeDistYards(C, state.mapID, px, py, state.nodes[i])
+				if d < bestDist then
+					bestDist, bestIdx = d, i
+				end
+			end
+		end
+		if bestIdx and bestDist <= max(24, thresholdYards + 4) then
+			-- Passed right over another unvisited node: mark visited and continue smoothly from it!
+			local vis = getVisitedTable(state.profKey, state.mapID)
+			vis[nodeKey(state.nodes[bestIdx])] = C.Now() + ((db.nav and db.nav.nodeCooldownSec) or 240)
+			RoutePlanner.SelectNextUnvisited((bestIdx % n) + 1)
+			C.PlayCue(8959)
+			ns.Fire("GATHER_ROUTE_UPDATED", state)
+			ns.Fire("NAV_CHANGED")
+			return true
+		elseif bestIdx and curDist > 160 and (bestDist + 90 < curDist) then
+			local now = C.GetTime and C.GetTime() or 0
+			if (now - lastAdaptAt) >= 8 then
+				lastAdaptAt = now
+				state.currentIdx = bestIdx
+				ns.Fire("GATHER_ROUTE_UPDATED", state)
+				ns.Fire("NAV_CHANGED")
+				return true
+			end
+		end
 	end
 	return false
 end

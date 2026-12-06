@@ -275,8 +275,32 @@ assert(_G.CraftForgeAuctionSidebar and _G.CraftForgeAuctionSidebar:IsShown() == 
 _G.AuctionHouseFrame:Hide()
 ns.Companions.RefreshCraft()
 
+-- Verify V3.2.0 Live Road MapOverlay + Continuous Minimap Road Line
+_G.Polestar_NavEngine = {
+	Available = function() return true end,
+	Sight = function() return false end,
+	Find = function(_, from, to, cb)
+		cb({
+			from,
+			{ x = (from.x + to.x) * 0.5, y = from.y },
+			{ x = (from.x + to.x) * 0.5, y = to.y },
+			to,
+		}, 120, { yards = 120 })
+	end,
+	Cancel = function() end,
+}
+ns.FocusCompiler.StartNav(true)
+ns.FocusCompiler.NavigateToAuctioneer()
+ns.NavBridge.Update(true)
+assert(ns.NavBridge.GetState().isRoadPath == true, "V3.2.0: Smoke test resolves road path")
+_G.WorldMapFrame.GetMapID = function() return 1453 end
+_G.CraftForgeMapOverlay._scripts.OnUpdate(_G.CraftForgeMapOverlay, 0.30)
+_G.CraftForgeMinimapOverlay._scripts.OnUpdate(_G.CraftForgeMinimapOverlay, 0.10)
+_G.Polestar_NavEngine = nil
+ns.FocusCompiler.StopNav(true)
+
 if #errors > 0 then
 	for _, e in ipairs(errors) do io.stderr:write("CAPTURED ERROR: " .. e .. "\n") end
 	os.exit(1)
 end
-print(string.format("CraftForge V3.1.0 Smoke Test: PASSED (%d files, Obsidian Forge UI, 1-Button AH Buy, Opt-In Nav Guard, Tracking Reminder, Docked Ribbon, 12 profs, 4 Companions, WorldMap+Minimap, InstanceGuard, 0 errors)", #tocFiles))
+print(string.format("CraftForge V3.2.0 Smoke Test: PASSED (%d files, Obsidian Forge UI, Smart Road Nav + Auto-Reroute, 1-Button AH Buy, Opt-In Nav Guard, Tracking Reminder, 12 profs, 0 errors)", #tocFiles))
