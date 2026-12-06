@@ -1,0 +1,42 @@
+## Interface: 16001
+## Title: CraftForge |cffE08E45匠途工坊|r
+## Title-zhCN: |cffE08E45CraftForge 匠途工坊|r
+## Notes: Obsidian Forge profession workbench with dynamic DP minimum-cost leveling, AH price scanner, bag-stock priority, level/gold guards, and TSP gathering radar for WoW: Forever.
+## Notes-zhCN: 魔兽世界无限服黑曜工坊专业助手：动态最省金DP规划、拍卖行扫价与Auctionator联动、背包存货0成本优先消化、角色等级与金币预算守卫、TSP采集闭环与四端伴随自动化。
+## Author: Tigerio
+## Version: 3.0.3
+## IconTexture: Interface\Icons\Trade_BlackSmithing
+## AddonCompartmentFunc: CraftForge_OnAddonCompartmentClick
+## OptionalDeps: Polestar, Polestar_Nav, Auctionator, TradeSkillMaster, TomTom
+## SavedVariables: CraftForgeDB
+
+Core\Init.lua
+Core\Compat.lua
+Core\Theme.lua
+
+Data\Zones.lua
+Data\Professions.lua
+Data\CandidateRecipes.lua
+Data\LevelingGuides.lua
+Data\GatherZones.lua
+Data\GatherNodes.lua
+
+Engine\ZoneScorer.lua
+Engine\JourneyPlanner.lua
+Engine\PriceEngine.lua
+Engine\CostOptimizer.lua
+Engine\MaterialCalc.lua
+Engine\RoutePlanner.lua
+Engine\FocusCompiler.lua
+Engine\AuctionHelper.lua
+
+Nav\NavBridge.lua
+Nav\Arrow.lua
+Nav\MapOverlay.lua
+Nav\MinimapOverlay.lua
+
+UI\FocusWindow.lua
+UI\DrawerPanel.lua
+UI\ActionCard.lua
+UI\Companions.lua
+UI\MinimapButton.lua
