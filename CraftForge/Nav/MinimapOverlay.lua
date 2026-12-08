@@ -193,7 +193,7 @@ local function updateRadar(elapsed)
 		-- Build screen-space polyline from live player (when near road) -> projection -> ahead
 		local prevX, prevY = nil, nil
 		local pulseSpacingPx = 18
-		local pulseCarry = pulseSpacingPx * (1 - flowPhase)
+		local pulseCarry = pulseSpacingPx * flowPhase
 
 		local function pushWorldVertex(wx, wy)
 			local sx, sy = projectUnclipped(pwx, pwy, wx, wy, radiusYards, halfPx, rotateFacing)
